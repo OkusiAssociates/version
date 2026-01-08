@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #shellcheck disable=SC2155,SC2034
 # Manage semantic versions in files containing VERSION marker blocks
 set -euo pipefail
@@ -9,7 +9,7 @@ shopt -s inherit_errexit shift_verbose extglob nullglob
 # ============================================================================
 
 ### VERSION managed by version
-declare -r VERSION=1.2.0
+declare -r VERSION=1.2.1
 ###
 
 declare -r SCRIPT_PATH=$(realpath -- "${BASH_SOURCE[0]}")
@@ -412,8 +412,8 @@ main() {
   esac; shift; done
 
   # Make flags readonly after parsing
-  readonly VERBOSE DRY_RUN QUIET
-  readonly TARGET_DIR
+  readonly -- VERBOSE DRY_RUN QUIET
+  readonly -- TARGET_DIR
 
   # Default to 'get' if no command specified
   [[ -n "$cmd" ]] || cmd='get'
