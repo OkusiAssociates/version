@@ -77,53 +77,52 @@ noarg() { (($# > 1)) || die 22 "Option ${1@Q} requires an argument"; }
 
 show_help() {
   cat <<EOT
-$SCRIPT_NAME $VERSION - Manage semantic versions in files
+$SCRIPT_NAME $VERSION - Semantic version manager for marker blocks
 
 Usage: $SCRIPT_NAME [OPTIONS] COMMAND [ARGS]
 
 Commands:
-  get                  Display current version(s) from discovered files
-  set VERSION          Set explicit version (e.g., set 2.0.0)
-  bump COMPONENT       Bump version component (major|minor|patch|build)
+  get              Show version(s) from discovered files
+  set VERSION      Set version (X.Y.Z or X.Y.Z.B)
+  bump COMPONENT   Increment major|minor|patch|build
 
 Options:
-  -d, --directory DIR  Target directory (default: current)
-  -f, --file FILE      Target specific file (can be repeated)
-  -n, --dry-run        Show what would be done without changing files
-  -q, --quiet          Suppress non-essential output
-  -v, --verbose        Verbose output
+  -d, --directory DIR  Target directory (default: .)
+  -f, --file FILE      Target file (repeatable)
+  -n, --dry-run        Show changes without writing
+  -q, --quiet          Version number only
+  -v, --verbose        Detailed output
   -V, --version        Show script version
-  -h, --help           Show this help message
+  -h, --help           Show this help
 
-Marker block format (place in target files):
+Marker Block (add to target files):
   ### VERSION managed by version
-  declare -- VERSION=1.0.0
+  declare -r VERSION=1.0.0
   ###
 
-Supported VERSION patterns within the marker block:
-  VERSION=X.Y.Z
-  declare -- VERSION=X.Y.Z
-  declare -r VERSION=X.Y.Z
-  readonly VERSION=X.Y.Z
+Supported Patterns:
+  VERSION=X.Y.Z | declare -- VERSION=X.Y.Z | declare -r VERSION=X.Y.Z | readonly VERSION=X.Y.Z
 
 Examples:
-  $SCRIPT_NAME get                    # Show versions in current directory
-  $SCRIPT_NAME set 2.0.0              # Set version to 2.0.0
-  $SCRIPT_NAME bump patch             # Increment patch version
-  $SCRIPT_NAME -d src/ bump minor     # Bump minor in src/ directory
-  $SCRIPT_NAME -f script.sh get       # Get version from specific file
-  $SCRIPT_NAME -n bump major          # Dry-run: show what would change
+  $SCRIPT_NAME get                  # Show all versions
+  $SCRIPT_NAME -q get               # Version number only
+  $SCRIPT_NAME set 2.0.0            # Set to 2.0.0
+  $SCRIPT_NAME bump patch           # 1.0.0 → 1.0.1
+  $SCRIPT_NAME bump build           # 1.0.1 → 1.0.1.1
+  $SCRIPT_NAME -d src/ bump minor   # Bump in directory
+  $SCRIPT_NAME -n bump major        # Dry-run
+
+Exit Codes: 0=success, 1=error, 2=not found, 22=invalid argument
 EOT
 }
 
-# Validate semantic version format (X.Y.Z or X.Y.Z.B)
+# Validate semver: X.Y.Z or X.Y.Z.B → returns 0/1
 validate_semver() {
   local -- version=$1
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
 }
 
-# Parse version into components
-# Sets globals: MAJOR, MINOR, PATCH, BUILD, HAS_BUILD
+# Parse version → sets MAJOR, MINOR, PATCH, BUILD, HAS_BUILD globals
 parse_version() {
   local -- version=$1
   local -a parts
@@ -143,8 +142,7 @@ parse_version() {
   fi
 }
 
-# Discover files containing the VERSION marker block
-# Populates TARGET_FILES array
+# Find files with VERSION marker → populates TARGET_FILES array
 discover_files() {
   local -- dir=${1:-.}
   local -- file
@@ -166,8 +164,7 @@ discover_files() {
   vecho "Found ${#TARGET_FILES[@]} file(s) with VERSION marker"
 }
 
-# Extract version from a single file
-# Outputs: version string or empty if not found
+# Extract version string from file's marker block → stdout or return 1
 extract_version() {
   local -- file=$1
   local -- version_line version
@@ -189,7 +186,7 @@ extract_version() {
   echo "$version"
 }
 
-# Extract the prefix (declare -- , declare -r , readonly , or empty) from VERSION line
+# Extract prefix (declare -r, declare --, readonly, or empty) → stdout
 extract_prefix() {
   local -- file=$1
   local -- version_line prefix
@@ -212,7 +209,7 @@ extract_prefix() {
   fi
 }
 
-# Get and display versions from all discovered files
+# cmd: get — display versions from TARGET_FILES
 cmd_get() {
   local -- file version
   local -i found=0
@@ -234,7 +231,7 @@ cmd_get() {
   ((found > 0)) || die 1 'No versions found in any file'
 }
 
-# Update version in a single file
+# Update version in file, preserving declaration style
 update_file_version() {
   local -- file=$1
   local -- new_version=$2
@@ -282,7 +279,7 @@ update_file_version() {
   success "Updated ${file@Q}: $current_version -> $new_version"
 }
 
-# Set explicit version across all files
+# cmd: set VERSION — apply version to all TARGET_FILES
 cmd_set() {
   local -- version=$1
   local -- file
@@ -302,7 +299,7 @@ cmd_set() {
   ((failed == 0)) || return 1
 }
 
-# Compute new version after bump
+# Compute bumped version → stdout (resets lower components per semver)
 bump_component() {
   local -- version=$1
   local -- component=$2
@@ -343,7 +340,7 @@ bump_component() {
   fi
 }
 
-# Bump version component
+# cmd: bump COMPONENT — increment version in all TARGET_FILES
 cmd_bump() {
   local -- component=$1
   local -- file version new_version

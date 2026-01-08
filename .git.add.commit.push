@@ -20,7 +20,10 @@ cd "$SCRIPT_DIR"
 
 command -v cln &>/dev/null && cln -Pq ||: # clean up ~trash~ files; cln --help
 
-declare -- version=$(./"$SCRIPT_NAME" --version 2>/dev/null | cut -d' ' -f2 || echo 'unknown')
+# Bump minor version in main script, then propagate to all files
+./"$SCRIPT_NAME" -f ./"$SCRIPT_NAME" bump minor
+declare -- version=$(./"$SCRIPT_NAME" -q -f ./"$SCRIPT_NAME" get)
+./"$SCRIPT_NAME" set "$version"
 
 git add .
 
