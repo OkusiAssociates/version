@@ -28,6 +28,7 @@ env/
 ENV/
 .env.local
 git/
+.git.add.commit.push
 .gitcommit
 gitcommit
 gitignore
