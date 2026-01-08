@@ -44,12 +44,15 @@ version bump patch              # Increment component
 Add to any file to enable version management:
 
 ```bash
-### VERSION managed by version
-declare -r VERSION=1.2.1
+### VERSION [optional description]
+declare -r VERSION=1.0.0
 ###
 ```
 
-Supported patterns (style preserved on update):
+◉ Bare `### VERSION` is auto-expanded to `### VERSION managed by version`
+◉ Custom suffixes (e.g., `### VERSION managed by myapp`) are preserved
+
+Supported declaration patterns (style preserved on update):
 - `VERSION=X.Y.Z`
 - `declare -- VERSION=X.Y.Z`
 - `declare -r VERSION=X.Y.Z`
