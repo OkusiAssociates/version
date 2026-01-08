@@ -9,7 +9,7 @@ shopt -s inherit_errexit shift_verbose extglob nullglob
 # ============================================================================
 
 ### VERSION managed by version
-declare -r VERSION=1.2.1
+declare -r VERSION=1.2.2
 ###
 
 declare -r SCRIPT_PATH=$(realpath -- "${BASH_SOURCE[0]}")

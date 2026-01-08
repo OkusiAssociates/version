@@ -45,7 +45,7 @@ Add to any file to enable version management:
 
 ```bash
 ### VERSION [optional description]
-declare -r VERSION=1.0.0
+declare -r VERSION=1.2.2
 ###
 ```
 
