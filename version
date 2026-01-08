@@ -20,7 +20,8 @@ declare -r SCRIPT_DIR=${SCRIPT_PATH%/*} SCRIPT_NAME=${SCRIPT_PATH##*/}
 # ============================================================================
 
 # Marker pattern for version blocks
-declare -r MARKER_START='### VERSION managed by version'
+declare -r MARKER_PATTERN='^### VERSION'
+declare -r MARKER_DEFAULT="### VERSION managed by $SCRIPT_NAME"
 declare -r MARKER_END='###'
 
 # Configuration
@@ -96,9 +97,10 @@ Options:
   -h, --help           Show this help
 
 Marker Block (add to target files):
-  ### VERSION managed by version
+  ### VERSION [optional description]
   declare -r VERSION=1.0.0
   ###
+  Note: Bare '### VERSION' will be expanded to '### VERSION managed by $SCRIPT_NAME'
 
 Supported Patterns:
   VERSION=X.Y.Z | declare -- VERSION=X.Y.Z | declare -r VERSION=X.Y.Z | readonly VERSION=X.Y.Z
@@ -154,7 +156,7 @@ discover_files() {
   while IFS= read -r file; do
     [[ -f "$file" ]] || continue
     TARGET_FILES+=("$file")
-  done < <(grep -rl "^${MARKER_START}$" "$dir" 2>/dev/null || true)
+  done < <(grep -rl "${MARKER_PATTERN}" "$dir" 2>/dev/null || true)
 
   ((${#TARGET_FILES[@]} > 0)) || {
     warn "No files found with VERSION marker in ${dir@Q}"
@@ -171,7 +173,7 @@ extract_version() {
 
   # Find line between markers containing VERSION=
   # Supports: VERSION=, declare -- VERSION=, declare -r VERSION=, readonly VERSION=
-  version_line=$(sed -n "/${MARKER_START}/,/${MARKER_END}/p" "$file" 2>/dev/null \
+  version_line=$(sed -n "/${MARKER_PATTERN}/,/${MARKER_END}/p" "$file" 2>/dev/null \
     | grep -E '^(declare[[:space:]]+(-r|--)[[:space:]]+|readonly[[:space:]]+)?VERSION=' \
     | head -1) || true
 
@@ -191,7 +193,7 @@ extract_prefix() {
   local -- file=$1
   local -- version_line prefix
 
-  version_line=$(sed -n "/${MARKER_START}/,/${MARKER_END}/p" "$file" 2>/dev/null \
+  version_line=$(sed -n "/${MARKER_PATTERN}/,/${MARKER_END}/p" "$file" 2>/dev/null \
     | grep -E '^(declare[[:space:]]+(-r|--)[[:space:]]+|readonly[[:space:]]+)?VERSION=' \
     | head -1) || true
 
@@ -251,7 +253,7 @@ update_file_version() {
 
   # Use sed to update the version line within the marker block
   # Preserve the original prefix (declare -- , declare -r , readonly , or none)
-  sed -i "/${MARKER_START}/,/${MARKER_END}/ {
+  sed -i "/${MARKER_PATTERN}/,/${MARKER_END}/ {
     s/^\(declare[[:space:]]*-r[[:space:]]*\)VERSION=.*/\1VERSION=$new_version/
     s/^\(declare[[:space:]]*--[[:space:]]*\)VERSION=.*/\1VERSION=$new_version/
     s/^\(readonly[[:space:]]*\)VERSION=.*/\1VERSION=$new_version/
@@ -259,10 +261,13 @@ update_file_version() {
 
   # Handle plain VERSION= (no prefix)
   if [[ -z "$prefix" ]]; then
-    sed -i "/${MARKER_START}/,/${MARKER_END}/ {
+    sed -i "/${MARKER_PATTERN}/,/${MARKER_END}/ {
       s/^VERSION=.*/VERSION=$new_version/
     }" "$file"
   fi
+
+  # Normalize bare marker to include default suffix
+  sed -i "s/^### VERSION\$/${MARKER_DEFAULT}/" "$file"
 
   # Verify the update
   local -- updated_version
