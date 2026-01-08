@@ -1,0 +1,441 @@
+#!/bin/bash
+#shellcheck disable=SC2155,SC2034
+# Manage semantic versions in files containing VERSION marker blocks
+set -euo pipefail
+shopt -s inherit_errexit shift_verbose extglob nullglob
+
+# ============================================================================
+# Script Metadata
+# ============================================================================
+
+### VERSION managed by version
+declare -r VERSION=1.0.1
+###
+
+declare -r SCRIPT_PATH=$(realpath -- "${BASH_SOURCE[0]}")
+declare -r SCRIPT_DIR=${SCRIPT_PATH%/*} SCRIPT_NAME=${SCRIPT_PATH##*/}
+
+# ============================================================================
+# Global Variable Declarations
+# ============================================================================
+
+# Marker pattern for version blocks
+declare -r MARKER_START='### VERSION managed by version'
+declare -r MARKER_END='###'
+
+# Configuration
+declare -- TARGET_DIR='.'
+declare -a TARGET_FILES=()
+
+# Runtime flags
+declare -i VERBOSE=0
+declare -i DRY_RUN=0
+declare -i QUIET=0
+
+# Version components (populated during operations)
+declare -i MAJOR=0 MINOR=0 PATCH=0 BUILD=0
+declare -- HAS_BUILD=''
+
+# ============================================================================
+# Color Definitions
+# ============================================================================
+
+if [[ -t 1 && -t 2 ]]; then
+  declare -r RED=$'\033[0;31m' GREEN=$'\033[0;32m' YELLOW=$'\033[0;33m' CYAN=$'\033[0;36m' NC=$'\033[0m'
+else
+  declare -r RED='' GREEN='' YELLOW='' CYAN='' NC=''
+fi
+
+# ============================================================================
+# Utility Functions
+# ============================================================================
+
+_msg() {
+  local -- prefix="$SCRIPT_NAME:" msg
+  case ${FUNCNAME[1]} in
+    vecho)   : ;;
+    info)    prefix+=" ${CYAN}◉${NC}" ;;
+    warn)    prefix+=" ${YELLOW}▲${NC}" ;;
+    success) prefix+=" ${GREEN}✓${NC}" ;;
+    error)   prefix+=" ${RED}✗${NC}" ;;
+    *)       ;;
+  esac
+  for msg in "$@"; do printf '%s %s\n' "$prefix" "$msg"; done
+}
+
+vecho() { ((VERBOSE)) || return 0; _msg "$@"; }
+info() { ((QUIET)) && return 0; >&2 _msg "$@"; }
+warn() { ((QUIET)) && return 0; >&2 _msg "$@"; }
+success() { ((QUIET)) && return 0; >&2 _msg "$@"; }
+error() { >&2 _msg "$@"; }
+die() { (($# < 2)) || error "${@:2}"; exit "${1:-1}"; }
+noarg() { (($# > 1)) || die 22 "Option ${1@Q} requires an argument"; }
+
+# ============================================================================
+# Business Logic Functions
+# ============================================================================
+
+show_help() {
+  cat <<EOT
+$SCRIPT_NAME $VERSION - Manage semantic versions in files
+
+Usage: $SCRIPT_NAME [OPTIONS] COMMAND [ARGS]
+
+Commands:
+  get                  Display current version(s) from discovered files
+  set VERSION          Set explicit version (e.g., set 2.0.0)
+  bump COMPONENT       Bump version component (major|minor|patch|build)
+
+Options:
+  -d, --directory DIR  Target directory (default: current)
+  -f, --file FILE      Target specific file (can be repeated)
+  -n, --dry-run        Show what would be done without changing files
+  -q, --quiet          Suppress non-essential output
+  -v, --verbose        Verbose output
+  -V, --version        Show script version
+  -h, --help           Show this help message
+
+Marker block format (place in target files):
+  ### VERSION managed by version
+  declare -- VERSION=1.0.0
+  ###
+
+Supported VERSION patterns within the marker block:
+  VERSION=X.Y.Z
+  declare -- VERSION=X.Y.Z
+  declare -r VERSION=X.Y.Z
+  readonly VERSION=X.Y.Z
+
+Examples:
+  $SCRIPT_NAME get                    # Show versions in current directory
+  $SCRIPT_NAME set 2.0.0              # Set version to 2.0.0
+  $SCRIPT_NAME bump patch             # Increment patch version
+  $SCRIPT_NAME -d src/ bump minor     # Bump minor in src/ directory
+  $SCRIPT_NAME -f script.sh get       # Get version from specific file
+  $SCRIPT_NAME -n bump major          # Dry-run: show what would change
+EOT
+}
+
+# Validate semantic version format (X.Y.Z or X.Y.Z.B)
+validate_semver() {
+  local -- version=$1
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+}
+
+# Parse version into components
+# Sets globals: MAJOR, MINOR, PATCH, BUILD, HAS_BUILD
+parse_version() {
+  local -- version=$1
+  local -a parts
+
+  IFS='.' read -ra parts <<< "$version"
+
+  MAJOR=${parts[0]}
+  MINOR=${parts[1]}
+  PATCH=${parts[2]}
+
+  if ((${#parts[@]} >= 4)); then
+    BUILD=${parts[3]}
+    HAS_BUILD=1
+  else
+    BUILD=0
+    HAS_BUILD=''
+  fi
+}
+
+# Discover files containing the VERSION marker block
+# Populates TARGET_FILES array
+discover_files() {
+  local -- dir=${1:-.}
+  local -- file
+
+  [[ -d "$dir" ]] || die 2 "Directory not found ${dir@Q}"
+
+  TARGET_FILES=()
+
+  while IFS= read -r file; do
+    [[ -f "$file" ]] || continue
+    TARGET_FILES+=("$file")
+  done < <(grep -rl "^${MARKER_START}$" "$dir" 2>/dev/null || true)
+
+  ((${#TARGET_FILES[@]} > 0)) || {
+    warn "No files found with VERSION marker in ${dir@Q}"
+    return 1
+  }
+
+  vecho "Found ${#TARGET_FILES[@]} file(s) with VERSION marker"
+}
+
+# Extract version from a single file
+# Outputs: version string or empty if not found
+extract_version() {
+  local -- file=$1
+  local -- version_line version
+
+  # Find line between markers containing VERSION=
+  # Supports: VERSION=, declare -- VERSION=, declare -r VERSION=, readonly VERSION=
+  version_line=$(sed -n "/${MARKER_START}/,/${MARKER_END}/p" "$file" 2>/dev/null \
+    | grep -E '^(declare[[:space:]]+(-r|--)[[:space:]]+|readonly[[:space:]]+)?VERSION=' \
+    | head -1) || true
+
+  [[ -n "$version_line" ]] || return 1
+
+  # Extract version value (handle all formats)
+  version=${version_line#*VERSION=}
+  version=${version//\"/}
+  version=${version//\'/}
+  version=${version%%[[:space:]]*}
+
+  echo "$version"
+}
+
+# Extract the prefix (declare -- , declare -r , readonly , or empty) from VERSION line
+extract_prefix() {
+  local -- file=$1
+  local -- version_line prefix
+
+  version_line=$(sed -n "/${MARKER_START}/,/${MARKER_END}/p" "$file" 2>/dev/null \
+    | grep -E '^(declare[[:space:]]+(-r|--)[[:space:]]+|readonly[[:space:]]+)?VERSION=' \
+    | head -1) || true
+
+  [[ -n "$version_line" ]] || return 1
+
+  # Extract prefix
+  if [[ "$version_line" =~ ^(declare[[:space:]]+-r[[:space:]]+) ]]; then
+    echo 'declare -r '
+  elif [[ "$version_line" =~ ^(declare[[:space:]]+--[[:space:]]+) ]]; then
+    echo 'declare -- '
+  elif [[ "$version_line" =~ ^(readonly[[:space:]]+) ]]; then
+    echo 'readonly '
+  else
+    echo ''
+  fi
+}
+
+# Get and display versions from all discovered files
+cmd_get() {
+  local -- file version
+  local -i found=0
+
+  for file in "${TARGET_FILES[@]}"; do
+    version=$(extract_version "$file") || {
+      warn "Could not extract version from ${file@Q}"
+      continue
+    }
+
+    if ((QUIET)); then
+      echo "$version"
+    else
+      printf '%s: %s\n' "$file" "$version"
+    fi
+    found+=1
+  done
+
+  ((found > 0)) || die 1 'No versions found in any file'
+}
+
+# Update version in a single file
+update_file_version() {
+  local -- file=$1
+  local -- new_version=$2
+  local -- current_version prefix
+
+  current_version=$(extract_version "$file") || {
+    error "Cannot read version from ${file@Q}"
+    return 1
+  }
+
+  prefix=$(extract_prefix "$file") || prefix=''
+
+  if ((DRY_RUN)); then
+    info "[DRY-RUN] Would update ${file@Q}: $current_version -> $new_version"
+    return 0
+  fi
+
+  # Use sed to update the version line within the marker block
+  # Preserve the original prefix (declare -- , declare -r , readonly , or none)
+  sed -i "/${MARKER_START}/,/${MARKER_END}/ {
+    s/^\(declare[[:space:]]*-r[[:space:]]*\)VERSION=.*/\1VERSION=$new_version/
+    s/^\(declare[[:space:]]*--[[:space:]]*\)VERSION=.*/\1VERSION=$new_version/
+    s/^\(readonly[[:space:]]*\)VERSION=.*/\1VERSION=$new_version/
+  }" "$file"
+
+  # Handle plain VERSION= (no prefix)
+  if [[ -z "$prefix" ]]; then
+    sed -i "/${MARKER_START}/,/${MARKER_END}/ {
+      s/^VERSION=.*/VERSION=$new_version/
+    }" "$file"
+  fi
+
+  # Verify the update
+  local -- updated_version
+  updated_version=$(extract_version "$file") || {
+    error "Failed to verify version update in ${file@Q}"
+    return 1
+  }
+
+  [[ "$updated_version" == "$new_version" ]] || {
+    error "Version mismatch after update: expected ${new_version@Q}, got ${updated_version@Q}"
+    return 1
+  }
+
+  success "Updated ${file@Q}: $current_version -> $new_version"
+}
+
+# Set explicit version across all files
+cmd_set() {
+  local -- version=$1
+  local -- file
+  local -i updated=0 failed=0
+
+  validate_semver "$version" || die 22 "Invalid version format ${version@Q} (expected X.Y.Z or X.Y.Z.B)"
+
+  for file in "${TARGET_FILES[@]}"; do
+    if update_file_version "$file" "$version"; then
+      updated+=1
+    else
+      failed+=1
+    fi
+  done
+
+  ((QUIET)) || info "Updated $updated file(s), $failed failure(s)"
+  ((failed == 0)) || return 1
+}
+
+# Compute new version after bump
+bump_component() {
+  local -- version=$1
+  local -- component=$2
+
+  parse_version "$version"
+
+  case $component in
+    major)
+      MAJOR+=1
+      MINOR=0
+      PATCH=0
+      BUILD=0
+      ;;
+    minor)
+      MINOR+=1
+      PATCH=0
+      BUILD=0
+      ;;
+    patch)
+      PATCH+=1
+      BUILD=0
+      ;;
+    build)
+      BUILD+=1
+      HAS_BUILD=1
+      ;;
+    *)
+      error "Unknown component ${component@Q}"
+      return 1
+      ;;
+  esac
+
+  # Output new version (include build only if original had it or bumping build)
+  if [[ -n "$HAS_BUILD" ]]; then
+    echo "$MAJOR.$MINOR.$PATCH.$BUILD"
+  else
+    echo "$MAJOR.$MINOR.$PATCH"
+  fi
+}
+
+# Bump version component
+cmd_bump() {
+  local -- component=$1
+  local -- file version new_version
+  local -i updated=0 failed=0
+
+  for file in "${TARGET_FILES[@]}"; do
+    version=$(extract_version "$file") || {
+      warn "Skipping ${file@Q}: cannot extract version"
+      failed+=1
+      continue
+    }
+
+    new_version=$(bump_component "$version" "$component") || {
+      error "Failed to bump $component for ${file@Q}"
+      failed+=1
+      continue
+    }
+
+    if update_file_version "$file" "$new_version"; then
+      updated+=1
+    else
+      failed+=1
+    fi
+  done
+
+  ((QUIET)) || info "Bumped $component in $updated file(s), $failed failure(s)"
+  ((failed == 0)) || return 1
+}
+
+# ============================================================================
+# main() Function
+# ============================================================================
+
+main() {
+  local -- cmd=''
+  local -- arg=''
+
+  # Parse command-line arguments
+  while (($#)); do case $1 in
+    -d|--directory)  noarg "$@"; shift
+                     TARGET_DIR=$1 ;;
+    -f|--file)       noarg "$@"; shift
+                     TARGET_FILES+=("$1") ;;
+    -n|--dry-run)    DRY_RUN=1 ;;
+    -q|--quiet)      QUIET=1; VERBOSE=0 ;;
+    -v|--verbose)    VERBOSE+=1 ;;
+    -V|--version)    echo "$SCRIPT_NAME $VERSION"; exit 0 ;;
+    -h|--help)       show_help; exit 0 ;;
+
+    -[dfnqvVh]*)     #shellcheck disable=SC2046
+                     set -- '' $(printf -- '-%c ' $(grep -o . <<<"${1:1}")) "${@:2}" ;;
+    -*)              die 22 "Invalid option ${1@Q}" ;;
+
+    get|set|bump)    [[ -z "$cmd" ]] || die 22 'Multiple commands specified'
+                     cmd=$1 ;;
+    major|minor|patch|build)
+                     [[ "$cmd" == "bump" ]] || die 22 "Component ${1@Q} requires bump command"
+                     arg=$1 ;;
+    *)               if [[ "$cmd" == "set" && -z "$arg" ]]; then
+                       arg=$1
+                     else
+                       die 22 "Unexpected argument ${1@Q}"
+                     fi ;;
+  esac; shift; done
+
+  # Make flags readonly after parsing
+  readonly VERBOSE DRY_RUN QUIET
+  readonly TARGET_DIR
+
+  # Default to 'get' if no command specified
+  [[ -n "$cmd" ]] || cmd='get'
+
+  # Discover files if not explicitly specified
+  if ((${#TARGET_FILES[@]} == 0)); then
+    discover_files "$TARGET_DIR" || exit 1
+  fi
+  readonly -a TARGET_FILES
+
+  # Execute command
+  case $cmd in
+    get)  cmd_get ;;
+    set)  [[ -n "$arg" ]] || die 22 'set requires VERSION argument'
+          cmd_set "$arg" ;;
+    bump) [[ -n "$arg" ]] || die 22 'bump requires COMPONENT (major|minor|patch|build)'
+          cmd_bump "$arg" ;;
+  esac
+}
+
+# ============================================================================
+# Script Invocation
+# ============================================================================
+
+main "$@"
+
+#fin
